@@ -465,3 +465,35 @@ func TestNoSecretStillDrawsAFreshSaltPerProcess(t *testing.T) {
 		t.Error("two processes without a secret agreed on a visitor id; the salt is not random per process")
 	}
 }
+
+// PLAT-1778: the proxy worker strips cf-ipcountry and forwards the country as X-Visitor-Country.
+func TestCountryFromWorkerHeader(t *testing.T) {
+	cases := []struct {
+		name string
+		hdr  map[string]string
+		want string
+	}{
+		{"worker header", map[string]string{"X-Visitor-Country": "de"}, "DE"},
+		{"cloudflare header wins", map[string]string{"CF-IPCountry": "IN", "X-Visitor-Country": "DE"}, "IN"},
+		{"unknown is no country", map[string]string{"X-Visitor-Country": "XX"}, ""},
+		{"tor is no country", map[string]string{"X-Visitor-Country": "T1"}, ""},
+		{"none", map[string]string{}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sink := &memSink{}
+			i := newTestIngester(sink, nil, nil)
+			body := `{"u":"https://shop.example/","v":"visitor-1","s":"session-1","b":[{"e":"$pageview","t":1758300000000}]}`
+			if w := post(t, i, body, c.hdr); w.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want 204", w.Code)
+			}
+			evs := sink.events(t)
+			if len(evs) != 1 {
+				t.Fatalf("got %d events, want 1", len(evs))
+			}
+			if evs[0].Country != c.want {
+				t.Errorf("Country = %q, want %q", evs[0].Country, c.want)
+			}
+		})
+	}
+}
