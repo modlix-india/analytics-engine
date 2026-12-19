@@ -253,7 +253,7 @@ func (i *Ingester) process(r *http.Request, req *batchRequest) {
 
 	// Country from the edge. Cloudflare sets this on every request, which is why this engine
 	// ships no geo database and needs no licence for one.
-	country := r.Header.Get("CF-IPCountry")
+	country := visitorCountry(r)
 	if country == "XX" || country == "T1" {
 		// Cloudflare's codes for "unknown" and "Tor". Neither is a country.
 		country = ""
@@ -475,4 +475,16 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// visitorCountry is the visitor's country code as Cloudflare saw it. A request straight from
+// Cloudflare carries CF-IPCountry. The analytics proxy worker strips the cf-* headers (the
+// visitor's IP among them) before it forwards a visit, and passes only the country on, as
+// X-Visitor-Country, so that header is read when CF-IPCountry is absent (PLAT-1778: until the
+// worker forwarded it, every event was stored with no country and the Countries card was empty).
+func visitorCountry(r *http.Request) string {
+	if c := strings.TrimSpace(r.Header.Get("CF-IPCountry")); c != "" {
+		return strings.ToUpper(c)
+	}
+	return strings.ToUpper(strings.TrimSpace(r.Header.Get("X-Visitor-Country")))
 }
