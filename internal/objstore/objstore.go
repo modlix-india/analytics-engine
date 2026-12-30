@@ -20,6 +20,7 @@ package objstore
 import (
 	"context"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -45,4 +46,36 @@ type Store interface {
 	// replicator deletes remote WAL copies once their Parquet is durable, and both it and a
 	// previous run may reach the same key.
 	Delete(ctx context.Context, key string) error
+}
+
+// DirLister is what a store may offer besides: the names one level down, without every object
+// under them. Not part of Store, because Dirs below can always answer without it.
+type DirLister interface {
+	Dirs(ctx context.Context, prefix string) ([]string, error)
+}
+
+// Dirs lists the directories whose path starts with prefix, without a trailing slash: for
+// `data/app_`, `data/app_one` and `data/app_two`.
+//
+// A store that cannot list by level is asked for every object instead, which gives the same
+// answer slowly.
+func Dirs(ctx context.Context, s Store, prefix string) ([]string, error) {
+	if d, ok := s.(DirLister); ok {
+		return d.Dirs(ctx, prefix)
+	}
+	objs, err := s.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, o := range objs {
+		rest := strings.TrimPrefix(o.Key, prefix)
+		name, _, nested := strings.Cut(rest, "/")
+		if dir := prefix + name; nested && !seen[dir] {
+			seen[dir] = true
+			out = append(out, dir)
+		}
+	}
+	return out, nil
 }

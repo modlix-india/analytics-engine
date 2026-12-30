@@ -114,6 +114,37 @@ type wireEvent struct {
 	// 1 when a click landed on something interactive, 0 when it did not. One bit, and
 	// deliberately one bit: a boolean cannot carry a person's own data into an event.
 	I int32 `json:"i"`
+
+	// The code of the company whose signed-in staff did this; see cleanAccount.
+	Account string `json:"a"`
+}
+
+// maxAccount is longer than any company code and shorter than anything worth hiding in one.
+const maxAccount = 20
+
+// cleanAccount keeps a company code and drops everything else.
+//
+// The endpoint is public, so what arrives here is whatever somebody sent. A code is capital
+// letters, digits and underscores; an email address, a phone number with its plus sign or a name with
+// a space is not one, and is dropped rather than cleaned up into something that looks like one.
+func cleanAccount(s string) string {
+	if s == "" || len(s) > maxAccount {
+		return ""
+	}
+	letter := false
+	for _, r := range s {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			letter = true
+		case r >= '0' && r <= '9', r == '_':
+		default:
+			return ""
+		}
+	}
+	if !letter {
+		return ""
+	}
+	return s
 }
 
 // NameScroll is one view's maximum scroll depth, reported when the view ends.
@@ -348,7 +379,8 @@ func (i *Ingester) process(r *http.Request, req *batchRequest) {
 			ViewportH: clampCoord(we.H, 20000),
 			DocH:      clampCoord(we.DH, 2000000),
 
-			Props: string(we.Props),
+			Props:   string(we.Props),
+			Account: cleanAccount(we.Account),
 		}
 
 		seq++

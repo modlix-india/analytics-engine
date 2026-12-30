@@ -22,9 +22,11 @@ package rollup
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/axiomhq/hyperloglog"
+	"github.com/modlix-india/analytics-engine/internal/event"
 	"github.com/modlix-india/analytics-engine/internal/store"
 )
 
@@ -47,7 +49,40 @@ const (
 	DimCountry     = "country"
 	DimExperiment  = "experiment"
 	DimVariant     = "variant"
+
+	// The company, over every event. The other two are what it did, keyed by AccountKey: which
+	// features one company uses cannot be put together from the company and the label apart.
+	DimAccount      = "account"
+	DimAccountLabel = "account_label"
+	DimAccountPage  = "account_page"
 )
+
+// featurePrefix is how the host application's feature events are named; see query/features.go.
+const featurePrefix = "$feature"
+
+// AccountKey puts a company and what it did in one key. A company code never holds a bar.
+func AccountKey(account, value string) string { return account + "|" + value }
+
+// SplitAccountKey is the way back.
+func SplitAccountKey(key string) (account, value string) {
+	account, value, _ = strings.Cut(key, "|")
+	return account, value
+}
+
+// accountDims are the rows one event adds for its company. The combined ones only where they are
+// read, features and page views, because each is one more row per company, hour and value.
+func accountDims(r *store.Row) (label, page string) {
+	if r.Account == "" {
+		return "", ""
+	}
+	if r.Label != "" && strings.HasPrefix(r.Name, featurePrefix) {
+		label = AccountKey(r.Account, r.Label)
+	}
+	if r.Page != "" && r.Name == event.NamePageview {
+		page = AccountKey(r.Account, r.Page)
+	}
+	return label, page
+}
 
 // Row is one pre-aggregated bucket.
 //
@@ -139,6 +174,7 @@ func Build(rows []store.Row) []Row {
 		h := HourOf(r.TSServer)
 
 		add(key{hour: h, site: r.Site, event: r.Name, dim: DimNone}, r)
+		accountLabel, accountPage := accountDims(r)
 
 		for _, d := range []struct{ dim, val string }{
 			{DimPath, r.Path},
@@ -157,6 +193,9 @@ func Build(rows []store.Row) []Row {
 			{DimCountry, r.Country},
 			{DimExperiment, r.Experiment},
 			{DimVariant, r.Variant},
+			{DimAccount, r.Account},
+			{DimAccountLabel, accountLabel},
+			{DimAccountPage, accountPage},
 		} {
 			if d.val == "" {
 				continue

@@ -73,7 +73,16 @@ const (
 	// ordinary rollup dimension rather than a guess from the OS string.
 	WidgetPlatformBreakdown = "platformBreakdown"
 	WidgetAppVersions       = "appVersionBreakdown"
+
+	// What people did, by feature, against a list the caller sends; see features.go.
+	WidgetFeatureUsage = "featureUsage"
+
+	// The sites of a family against each other; see family.go.
+	WidgetMemberBreakdown = "memberBreakdown"
 )
+
+// dimTotal is an event's own total, with no breakdown.
+const dimTotal = rollup.DimNone
 
 // breakdownDims maps a widget to the dimension it groups by.
 //
@@ -100,7 +109,7 @@ var propertyDims = map[string]bool{
 	rollup.DimUTMSource: true, rollup.DimUTMMedium: true, rollup.DimUTMCampaign: true,
 	rollup.DimDevice: true, rollup.DimBrowser: true, rollup.DimOS: true,
 	rollup.DimPlatform: true, rollup.DimAppVersion: true, rollup.DimCountry: true,
-	rollup.DimExperiment: true, rollup.DimVariant: true,
+	rollup.DimExperiment: true, rollup.DimVariant: true, rollup.DimAccount: true,
 }
 
 type Request struct {
@@ -155,6 +164,12 @@ type Request struct {
 
 	// AIOnly narrows crawlerVisits to AI crawlers.
 	AIOnly bool
+
+	// Features is what featureUsage counts by.
+	Features []FeatureGroup
+
+	// Account narrows featureUsage to one company. Empty means everybody, signed in or not.
+	Account string
 
 	Limit int
 }
@@ -238,6 +253,7 @@ type Result struct {
 	Heatmap    *Heatmap           `json:"heatmap,omitempty"`
 	Scroll     *Scroll            `json:"scroll,omitempty"`
 	Friction   *Friction          `json:"friction,omitempty"`
+	Features   *Features          `json:"features,omitempty"`
 
 	// The answer engine widgets' own sections; see ai.go.
 	Crawl       *Crawl       `json:"crawl,omitempty"`
@@ -339,6 +355,8 @@ type Engine struct {
 	DefaultTimezone string
 
 	Log *slog.Logger
+
+	memberCache memberCache
 }
 
 func New(dataDir string) *Engine { return &Engine{DataDir: dataDir} }
@@ -346,6 +364,9 @@ func New(dataDir string) *Engine { return &Engine{DataDir: dataDir} }
 func (e *Engine) Query(ctx context.Context, req Request) (*Result, error) {
 	if req.Site == "" {
 		return nil, fmt.Errorf("query: site is required")
+	}
+	if err := checkSite(req.Site); err != nil {
+		return nil, err
 	}
 	if !req.To.After(req.From) {
 		return nil, fmt.Errorf("query: To must be after From")
@@ -376,7 +397,9 @@ func (e *Engine) Query(ctx context.Context, req Request) (*Result, error) {
 		return nil, err
 	}
 
-	if req.Compare != "" {
+	// featureUsage compares for itself: it answers with every feature, so the two periods are
+	// matched by feature and nothing is cut off by a limit.
+	if req.Compare != "" && req.Widget != WidgetFeatureUsage {
 		if err := e.attachComparison(ctx, req, loc, res); err != nil {
 			return nil, err
 		}
@@ -507,6 +530,17 @@ func (e *Engine) dispatch(ctx context.Context, req Request, loc *time.Location) 
 		return res, err
 	case WidgetTopEvents:
 		return e.topEvents(ctx, req)
+	case WidgetFeatureUsage:
+		switch req.Compare {
+		case "":
+			return e.featureUsage(ctx, req, nil)
+		case ComparePrevious:
+			prev := previousSpan(span{req.From, req.To}, loc)
+			return e.featureUsage(ctx, req, &prev)
+		}
+		return nil, fmt.Errorf("query: compare must be %q, not %q", ComparePrevious, req.Compare)
+	case WidgetMemberBreakdown:
+		return e.memberBreakdown(ctx, req)
 	case WidgetClickFriction:
 		return e.clickFriction(ctx, req)
 	case WidgetScrollDepth:
@@ -573,6 +607,11 @@ func (e *Engine) topEvents(ctx context.Context, req Request) (*Result, error) {
 	for i := range rows {
 		rows[i].Key = rows[i].Event
 	}
+	return ranked(req, rows, rawHours)
+}
+
+// ranked merges total rows by key and answers the biggest first.
+func ranked(req Request, rows []rollup.Row, rawHours int) (*Result, error) {
 	merged, err := rollup.MergeByKey(rows)
 	if err != nil {
 		return nil, err
@@ -760,7 +799,17 @@ func (e *Engine) rawRows(ctx context.Context, site string, s span) ([]store.Row,
 // and that is what every range edge looks like. Nor is it evidence the data does not exist —
 // local retention prunes old partitions while the bucket keeps them, so the remote listing is
 // consulted whenever a store is configured.
+//
+// The one place a site turns into files, and so the one place that knows a family of sites
+// (see family.go) is the files of all its members.
 func (e *Engine) filesIn(ctx context.Context, tier, site, date string) ([]string, error) {
+	if f, ok := familyOf(site); ok {
+		return e.familyFiles(ctx, tier, f, date)
+	}
+	return e.partitionFiles(ctx, tier, site, date)
+}
+
+func (e *Engine) partitionFiles(ctx context.Context, tier, site, date string) ([]string, error) {
 	safeSite, safeDate := store.SafeSegment(site), store.SafeSegment(date)
 	dir := filepath.Join(e.DataDir, tier, safeSite, safeDate)
 
