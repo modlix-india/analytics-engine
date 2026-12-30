@@ -79,6 +79,7 @@ async script arrives is held rather than lost.
 
 ```js
 mlx('capture', 'checkout_started', {plan: 'pro'})
+mlx('capture', '$feature', null, 'cases.saveNew')   // the fourth argument is the event's label
 mlx('page', 'checkoutPage')       // the host application's page identity
 mlx('experiment', 'pricing', 'b')
 mlx('consent', true)              // false revokes and stops everything
@@ -195,12 +196,14 @@ curl -X POST http://localhost:8080/q -H 'Authorization: Bearer $ANALYTICS_QUERY_
 | `scrollPages` | the pages that have scroll reports at all, ranked |
 | `heatmapPages` | the pages that have clicks at all, ranked |
 | `heatmap` | where clicks landed on ONE page, as a grid — takes `path`, and optionally `variant` and `viewport` |
+| `featureUsage` | the caller's own list of `features`, each a name over several actions and pages, with uses, people, worked and failed |
+| `memberBreakdown` | the sites of a family (`app_*`), against each other |
 | `crawlerVisits` | crawler page fetches by bot and by page, with the latest status and a per-day count; `aiOnly` narrows it to AI crawlers |
 | `aiReferrals` | visits that came from an AI answer, by assistant, with landing pages and a per-day count, plus `audience` |
 
 `breakdownByProperty` accepts only an allow-listed dimension: `path`, `page`, `label`,
 `referrer_host`, `channel`, `utm_source`, `utm_medium`, `utm_campaign`, `device`, `browser`,
-`os`, `platform`, `app_version`, `country`, `experiment`, `variant`. That list is what keeps
+`os`, `platform`, `app_version`, `country`, `experiment`, `variant`, `account`. That list is what keeps
 this a fixed widget API rather than an arbitrary query surface, so `visitor`, `session` and
 `props` are not among them.
 
@@ -214,6 +217,32 @@ another breakdown to one.
 There is no free-form query language, and that is the read security model: with no
 client-supplied expression there is nothing to sanitise, and no request can widen its scope
 beyond the site the caller was authorised for.
+
+## Features
+
+A host application sends `$feature` with the label `page.action` when a person does something,
+then `$feature_done` or `$feature_failed` when the server has answered. The label names the
+action and never carries what was typed or who did it.
+
+`featureUsage` takes the caller's list with the question, `features: [{key, name, area, actions,
+pages}]`. An action ending in `*` matches any ending. Every feature on the list gets a row, so one
+nobody used is there with zero. A person is counted once for a feature however many of its
+buttons they pressed that day. Actions no feature names come back in `other`, the first 200. The list lives with
+the caller, so renaming a feature renames its history too.
+
+`mlx('account', 'ACME')` puts a company code on every event from then on, and `mlx('account',
+'')` stops it. It is a company and never a person: ingest keeps capital letters, digits and
+underscores with at least one letter, 20 at most, and drops anything else. `account` on a
+`featureUsage` request narrows it to one company, `accounts` on a row counts the companies that
+used the feature, and `breakdownByProperty` with `property: "account"` lists them.
+
+## One app, many sites
+
+A site is `<app>_<CLIENT>`. A `site` ending in `_*` asks about every client of that app at once,
+and every widget accepts it. Events stay filed under their own client: the family is read, never
+written, so it covers history collected before anybody asked. The engine does not decide who may
+ask: the ui service sends a family only for an app whose `analytics.collectAt` is `owner`, and
+only for the owner.
 
 ## Comparing against the period before
 

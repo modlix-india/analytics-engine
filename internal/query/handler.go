@@ -68,8 +68,18 @@ type request struct {
 	// crawlerVisits only: AI crawlers alone.
 	AIOnly bool `json:"aiOnly"`
 
+	// featureUsage only: the features to count by.
+	Features []FeatureGroup `json:"features"`
+
+	// featureUsage only: one company's use.
+	Account string `json:"account"`
+
 	Limit int `json:"limit"`
 }
+
+// maxQueryBytes bounds a request body. A question is a few hundred bytes, except featureUsage,
+// which carries the application's list of features.
+const maxQueryBytes = 1 << 20
 
 type Handler struct {
 	Engine *Engine
@@ -88,7 +98,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req request
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxQueryBytes)).Decode(&req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
@@ -128,9 +138,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Event: req.Event, Property: req.Property,
 		Steps: req.Steps, WindowHours: req.WindowHours, Period: req.Period,
 		Path: req.Path, Page: req.Page, Variant: req.Variant, Viewport: req.Viewport,
-		Compare: req.Compare,
-		AIOnly:  req.AIOnly,
-		Limit:   req.Limit,
+		Compare:  req.Compare,
+		AIOnly:   req.AIOnly,
+		Features: req.Features,
+		Account:  req.Account,
+		Limit:    req.Limit,
 	})
 	if err != nil {
 		// The engine's errors are about the request — an unknown widget, an unknown

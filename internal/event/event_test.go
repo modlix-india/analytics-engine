@@ -22,7 +22,7 @@ func filledEvent() *Event {
 		Platform: "platform", AppVersion: "appversion", Country: "country",
 		Experiment: "experiment", Variant: "variant",
 		ClickX: 5000, ClickY: 1280, Viewport: 1440,
-		Props: `{"k":"v"}`,
+		Props: `{"k":"v"}`, Account: "ACME",
 	}
 }
 
@@ -66,6 +66,7 @@ func TestFieldListsAgree(t *testing.T) {
 			nums++
 		}
 	}
+	strs-- // Account is written after the numbers, on its own; TestRoundTrip covers it.
 	if got := len(e.strings()); got != strs {
 		t.Errorf("Event has %d string fields but strings() lists %d; a new field was not added to both lists", strs, got)
 	}
@@ -208,5 +209,31 @@ func TestVersionTwoRecordStillDecodes(t *testing.T) {
 	}
 	if got.ScrollPct != 0 || got.ViewportH != 0 || got.DocH != 0 {
 		t.Errorf("fields that did not exist in version 2 came back non-zero: %+v", got)
+	}
+}
+
+// Version 4 ended with the numbers. The company code was put after them, so an older record has
+// none and a newer one is read in full.
+func TestVersionFourRecordStillDecodes(t *testing.T) {
+	want := filledEvent()
+	want.Account = ""
+
+	v4 := []byte{4}
+	v4 = binary.AppendVarint(v4, want.TSServer)
+	v4 = binary.AppendVarint(v4, want.TSClient)
+	for _, s := range want.strings() {
+		v4 = binary.AppendUvarint(v4, uint64(len(s)))
+		v4 = append(v4, s...)
+	}
+	for _, n := range want.numbers() {
+		v4 = binary.AppendVarint(v4, int64(n))
+	}
+
+	got, err := Decode(v4)
+	if err != nil {
+		t.Fatalf("a version 4 record no longer decodes: %v", err)
+	}
+	if !reflect.DeepEqual(want, got) {
+		t.Errorf("a version 4 record changed:\n want %+v\n  got %+v", want, got)
 	}
 }
