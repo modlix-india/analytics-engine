@@ -95,6 +95,10 @@ type Event struct {
 	// so an unmodelled field is never silently dropped, and nothing in the fixed widget set
 	// filters on it.
 	Props string
+
+	// Account is the code of the company whose signed-in staff did this, where the host
+	// application gives one. A company and never a person: see cleanAccount in package ingest.
+	Account string
 }
 
 // encodingVersion prefixes every packed record.
@@ -110,7 +114,11 @@ type Event struct {
 // correct and queryable — no error anywhere, because nothing is wrong except the spelling.
 const NamePageview = "$pageview"
 
-const encodingVersion byte = 4
+const encodingVersion byte = 5
+
+// accountSince is the first version that wrote Account. It comes after the numbers, because the
+// numbers follow the older strings directly and a string put between them would shift them all.
+const accountSince byte = 5
 
 // Encode appends the packed form of e to dst.
 //
@@ -132,7 +140,8 @@ func Encode(dst []byte, e *Event) []byte {
 	for _, n := range e.numbers() {
 		dst = binary.AppendVarint(dst, int64(n))
 	}
-	return dst
+	dst = binary.AppendUvarint(dst, uint64(len(e.Account)))
+	return append(dst, e.Account...)
 }
 
 // Decode reads a packed record.
@@ -148,6 +157,7 @@ func Decode(b []byte) (*Event, error) {
 	if b[0] > encodingVersion {
 		return nil, fmt.Errorf("event: encoding version %d is newer than this binary understands", b[0])
 	}
+	version := b[0]
 	b = b[1:]
 
 	var e Event
@@ -194,6 +204,18 @@ func Decode(b []byte) (*Event, error) {
 		}
 		*p = int32(v)
 		b = b[n:]
+	}
+
+	if version >= accountSince && len(b) > 0 {
+		length, n := binary.Uvarint(b)
+		if n <= 0 {
+			return nil, fmt.Errorf("event: bad account length")
+		}
+		b = b[n:]
+		if uint64(len(b)) < length {
+			return nil, fmt.Errorf("event: account of %d bytes overruns the record", length)
+		}
+		e.Account = string(b[:length])
 	}
 
 	return &e, nil

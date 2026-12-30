@@ -104,6 +104,21 @@ func (s *S3) List(ctx context.Context, prefix string) ([]Object, error) {
 	return out, nil
 }
 
+// Dirs lists one level, with the delimiter form of the listing: the bucket answers the common
+// prefixes and never enumerates what is under them, however many years of files that is.
+func (s *S3) Dirs(ctx context.Context, prefix string) ([]string, error) {
+	var out []string
+	for o := range s.client.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: s.key(prefix)}) {
+		if o.Err != nil {
+			return nil, o.Err
+		}
+		if dir, ok := strings.CutSuffix(o.Key, "/"); ok {
+			out = append(out, strings.TrimPrefix(strings.TrimPrefix(dir, s.prefix), "/"))
+		}
+	}
+	return out, nil
+}
+
 func (s *S3) Delete(ctx context.Context, key string) error {
 	return s.client.RemoveObject(ctx, s.bucket, s.key(key), minio.RemoveObjectOptions{})
 }

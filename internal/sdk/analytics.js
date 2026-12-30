@@ -17,6 +17,8 @@
  * Public surface, through the queue stub the snippet installs as window.mlx:
  *
  *   mlx('capture', 'checkout_started', {plan: 'pro'})
+ *   mlx('capture', '$feature', null, 'dealProfile.addNote')   // with a label
+ *   mlx('account', 'ACME')           // the signed-in user's company; '' when nobody is signed in
  *   mlx('page', 'checkoutPage')      // the host application's page identity
  *   mlx('experiment', 'pricing', 'b')
  *   mlx('consent', true)             // false revokes and stops everything
@@ -80,6 +82,8 @@
 	var pageName = script.getAttribute('data-page') || '';
 	var experiment = '';
 	var variant = '';
+	// The company code, never a person's: the application decides, and sends '' for a person.
+	var account = '';
 
 	/* ---- session ---------------------------------------------------------------- */
 
@@ -208,6 +212,7 @@
 		}
 		var page = at && at.g !== undefined ? at.g : pageName;
 		if (page) e.g = page;
+		if (account) e.a = account;
 		// The URL of THIS event, which in a single-page app is not the URL the batch was
 		// opened with — nor, for an event about a view that has just ended, the URL the
 		// browser is showing now.
@@ -617,7 +622,9 @@
 
 	function handle(args) {
 		var op = args[0];
-		if (op === 'capture') record(args[1], args[2], null);
+		// The label is the fourth argument and optional: it is the one field of an event that the
+		// engine breaks down by, so an application that counts its own actions names them there.
+		if (op === 'capture') record(args[1], args[2], args[3] ? String(args[3]).slice(0, 200) : null);
 		else if (op === 'page') {
 			pageName = args[1] || '';
 			// Name the view this belongs to before deciding whether there is a new one:
@@ -627,6 +634,9 @@
 			// A page identity arriving after load means the app has just told us where
 			// we are, which is the first moment a page view is meaningful.
 			pageview();
+		} else if (op === 'account') {
+			// From here on. What is already queued was done before this was known.
+			account = args[1] ? String(args[1]).slice(0, 20) : '';
 		} else if (op === 'experiment') {
 			experiment = args[1] || '';
 			variant = args[2] || '';

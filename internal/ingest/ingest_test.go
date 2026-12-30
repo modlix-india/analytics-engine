@@ -497,3 +497,24 @@ func TestCountryFromWorkerHeader(t *testing.T) {
 		})
 	}
 }
+
+// The endpoint is public and this column is shown to people, so only something shaped like a
+// company code gets in. What is refused loses the code and keeps the event.
+func TestOnlyACompanyCodeIsKept(t *testing.T) {
+	for sent, want := range map[string]string{
+		"DISHA1": "DISHA1", "FIN": "FIN", "A_1": "A_1",
+		"someone@example.com": "", "+919876543210": "", "9876543210": "", "Asha Rao": "", "asha": "",
+		"A|B": "", "ABCDEFGHIJKLMNOPQRSTU": "",
+	} {
+		sink := &memSink{}
+		i := newTestIngester(sink, nil, nil)
+		post(t, i, `{"u":"https://s.example/x","b":[{"e":"$feature","l":"deals.save","a":"`+sent+`"}]}`, nil)
+		evs := sink.events(t)
+		if len(evs) != 1 {
+			t.Fatalf("%q: %d events, want 1", sent, len(evs))
+		}
+		if evs[0].Account != want {
+			t.Errorf("%q was stored as %q, want %q", sent, evs[0].Account, want)
+		}
+	}
+}
