@@ -99,6 +99,10 @@ type Row struct {
 	Interactive int32 `parquet:"interactive,delta"`
 
 	Props string `parquet:"props,json,zstd"`
+
+	// The company whose signed-in staff did this. Empty for a visitor, for a person with an
+	// account of their own, and on every row written before the column existed.
+	Account string `parquet:"account,dict,zstd"`
 }
 
 func RowOf(e *event.Event) Row {
@@ -116,6 +120,7 @@ func RowOf(e *event.Event) Row {
 		ScrollPct: e.ScrollPct, ViewportH: e.ViewportH, DocH: e.DocH,
 		Interactive: e.Interactive,
 		Props:       e.Props,
+		Account:     e.Account,
 	}
 }
 

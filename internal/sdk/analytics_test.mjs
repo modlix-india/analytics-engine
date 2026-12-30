@@ -462,3 +462,42 @@ test('autocapture off means no form events either', () => {
 	const p = load({ attrs: { 'data-autocapture': 'false' } });
 	assert.throws(() => p.submit({ name: 'contact' }), /nothing is listening/);
 });
+
+test('a captured event can carry a label, and one without it is unchanged', () => {
+	// What the platform's own feature events are: a fixed name, and the action as the label.
+	const p = load();
+	p.mlx('capture', '$feature', undefined, 'dealProfile.addNote');
+	p.mlx('capture', 'checkout_started', { plan: 'pro' });
+	p.flush();
+
+	const [feature] = p.events().filter(e => e.e === '$feature');
+	assert.deepEqual(Object.keys(feature).sort(), ['e', 'l', 't', 'u']);
+	assert.equal(feature.l, 'dealProfile.addNote');
+	const [plain] = p.events().filter(e => e.e === 'checkout_started');
+	assert.equal('l' in plain, false);
+	assert.equal(plain.p, '{"plan":"pro"}');
+});
+
+test('a label sent before consent is dropped with its event', () => {
+	const p = load({ attrs: { 'data-consent': 'required' } });
+	p.mlx('capture', '$feature', undefined, 'dealProfile.addNote');
+	p.mlx('consent', true);
+	p.mlx('capture', '$feature', undefined, 'dealProfile.save');
+	p.flush();
+	assert.deepEqual(p.events().filter(e => e.e === '$feature').map(e => e.l), ['dealProfile.save']);
+});
+
+test('the company rides on each event from when it is known until sign-out', () => {
+	const p = load();
+	p.mlx('capture', 'before');
+	p.mlx('account', 'ACME');
+	p.mlx('capture', '$feature', undefined, 'deals.save');
+	p.mlx('account', '');
+	p.mlx('capture', 'after');
+	p.flush();
+	const by = Object.fromEntries(p.events().map(e => [e.e, e]));
+	assert.equal('a' in by.before, false);
+	assert.deepEqual(Object.keys(by.$feature).sort(), ['a', 'e', 'l', 't', 'u']);
+	assert.equal(by.$feature.a, 'ACME');
+	assert.equal('a' in by.after, false);
+});
