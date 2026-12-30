@@ -9,8 +9,6 @@ package query
 import (
 	"fmt"
 	"time"
-
-	"github.com/modlix-india/analytics-engine/internal/rollup"
 )
 
 // span is a half-open absolute interval, [Start, End).
@@ -128,9 +126,6 @@ func loadLocation(name string) (*time.Location, error) {
 	}
 	return loc, nil
 }
-
-// inHours reports whether a rollup row falls in the given bucket set.
-func inHours(r *rollup.Row, hours map[int64]bool) bool { return hours[r.Hour] }
 
 // previousSpan returns the period immediately before s, of the same length.
 //

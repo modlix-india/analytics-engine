@@ -357,6 +357,7 @@ type Engine struct {
 	Log *slog.Logger
 
 	memberCache memberCache
+	listings    listingCache
 }
 
 func New(dataDir string) *Engine { return &Engine{DataDir: dataDir} }
@@ -640,12 +641,18 @@ func ranked(req Request, rows []rollup.Row, rawHours int) (*Result, error) {
 func (e *Engine) overTime(ctx context.Context, req Request, loc *time.Location) (*Result, error) {
 	res := &Result{Widget: req.Widget, Site: req.Site, VisitorsApproximate: true}
 
-	for _, day := range daySpans(span{req.From, req.To}, loc) {
-		merged, rawHours, err := e.aggregate(ctx, req.Site, req.Event, rollup.DimNone, day)
+	days := daySpans(span{req.From, req.To}, loc)
+	collected, rawHours, err := e.collectSpans(ctx, req.Site, req.Event, rollup.DimNone, days)
+	if err != nil {
+		return nil, err
+	}
+	res.RawHoursScanned = rawHours
+
+	for i, day := range days {
+		merged, err := rollup.MergeByKey(collected[i])
 		if err != nil {
 			return nil, err
 		}
-		res.RawHoursScanned += rawHours
 
 		var row Row
 		row.Label = day.Start.In(loc).Format("2006-01-02")
@@ -723,28 +730,61 @@ const allEvents = "\x00all"
 // collect gathers the rollup rows matching a query, correcting the partial boundary hours from
 // raw data. It stops short of merging so a caller can re-key first.
 func (e *Engine) collect(ctx context.Context, site, event, dim string, s span) ([]rollup.Row, int, error) {
-	plan := planHours(s)
+	rows, rawHours, err := e.collectSpans(ctx, site, event, dim, []span{s})
+	if err != nil {
+		return nil, 0, err
+	}
+	return rows[0], rawHours, nil
+}
 
-	hours := make(map[int64]bool, len(plan.FullHours))
-	for _, h := range plan.FullHours {
-		hours[h] = true
+// collectSpans collects for several spans that do not overlap, reading every file once.
+//
+// A daily series is thirty of them, and collecting each on its own read every date twice over
+// for its rollups and twice again for the half hours a zone like Asia/Kolkata leaves at each end.
+func (e *Engine) collectSpans(ctx context.Context, site, event, dim string, spans []span) ([][]rollup.Row, int, error) {
+	out := make([][]rollup.Row, len(spans))
+	if len(spans) == 0 {
+		return out, 0, nil
 	}
 
-	var rows []rollup.Row
-	for _, date := range utcDates(s) {
-		files, err := e.filesIn(ctx, "rollup", site, date)
-		if err != nil {
-			return nil, 0, err
+	type partial struct {
+		span
+		of int
+	}
+	hours := map[int64]int{} // whole hour -> the span it belongs to
+	partials := map[string][]partial{}
+	rawHours := 0
+	for i, s := range spans {
+		plan := planHours(s)
+		for _, h := range plan.FullHours {
+			hours[h] = i
 		}
-		for _, f := range files {
+		rawHours += len(plan.Partials)
+		for _, p := range plan.Partials {
+			for _, date := range utcDates(p) {
+				partials[date] = append(partials[date], partial{p, i})
+			}
+		}
+	}
+
+	dates := utcDates(span{spans[0].Start, spans[len(spans)-1].End})
+	files, err := e.filesOn(ctx, "rollup", site, dates)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, day := range files {
+		for _, f := range day {
 			rs, err := rollup.ReadFile(f)
 			if err != nil {
 				return nil, 0, fmt.Errorf("read rollup %s: %w", filepath.Base(f), err)
 			}
 			for i := range rs {
 				r := &rs[i]
-				if (event == allEvents || r.Event == event) && r.Dim == dim && inHours(r, hours) {
-					rows = append(rows, *r)
+				if r.Dim != dim || (event != allEvents && r.Event != event) {
+					continue
+				}
+				if of, ok := hours[r.Hour]; ok {
+					out[of] = append(out[of], *r)
 				}
 			}
 		}
@@ -753,36 +793,54 @@ func (e *Engine) collect(ctx context.Context, site, event, dim string, s span) (
 	// The partial hours a rollup bucket cannot answer. Synthesised into rollup rows so the
 	// merge below sees one uniform input, which keeps the correction from becoming a second
 	// code path that could disagree with the first.
-	for _, part := range plan.Partials {
-		raw, err := e.rawRows(ctx, site, part)
-		if err != nil {
-			return nil, 0, err
+	var rawDates []string
+	for _, d := range dates {
+		if len(partials[d]) > 0 {
+			rawDates = append(rawDates, d)
 		}
-		filtered := raw[:0]
-		for _, r := range raw {
-			ts := time.UnixMilli(r.TSServer)
-			if (event == allEvents || r.Name == event) && !ts.Before(part.Start) && ts.Before(part.End) {
-				filtered = append(filtered, r)
+	}
+	if files, err = e.filesOn(ctx, "data", site, rawDates); err != nil {
+		return nil, 0, err
+	}
+	for i, date := range rawDates {
+		kept := make([][]store.Row, len(partials[date]))
+		for _, f := range files[i] {
+			rs, err := store.ReadFile(f)
+			if err != nil {
+				return nil, 0, fmt.Errorf("read raw %s: %w", filepath.Base(f), err)
+			}
+			for _, r := range rs {
+				if event != allEvents && r.Name != event {
+					continue
+				}
+				ts := time.UnixMilli(r.TSServer)
+				for k, p := range partials[date] {
+					if !ts.Before(p.Start) && ts.Before(p.End) {
+						kept[k] = append(kept[k], r)
+					}
+				}
 			}
 		}
-		for _, r := range rollup.Build(filtered) {
-			if r.Dim == dim && (event == allEvents || r.Event == event) {
-				rows = append(rows, r)
+		for k, p := range partials[date] {
+			for _, r := range rollup.Build(kept[k]) {
+				if r.Dim == dim {
+					out[p.of] = append(out[p.of], r)
+				}
 			}
 		}
 	}
 
-	return rows, len(plan.Partials), nil
+	return out, rawHours, nil
 }
 
 func (e *Engine) rawRows(ctx context.Context, site string, s span) ([]store.Row, error) {
 	var out []store.Row
-	for _, date := range utcDates(s) {
-		files, err := e.filesIn(ctx, "data", site, date)
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range files {
+	files, err := e.filesOn(ctx, "data", site, utcDates(s))
+	if err != nil {
+		return nil, err
+	}
+	for _, day := range files {
+		for _, f := range day {
 			rs, err := store.ReadFile(f)
 			if err != nil {
 				return nil, fmt.Errorf("read raw %s: %w", filepath.Base(f), err)
@@ -824,7 +882,7 @@ func (e *Engine) partitionFiles(ctx context.Context, tier, site, date string) ([
 	}
 
 	prefix := tier + "/" + safeSite + "/" + safeDate + "/"
-	objs, err := e.Remote.List(ctx, prefix)
+	objs, err := e.remoteList(ctx, prefix, safeDate)
 	if err != nil {
 		// A bucket that is briefly unreachable should degrade to whatever is local rather
 		// than failing the query outright — partial data with a warning beats none.
